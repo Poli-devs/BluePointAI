@@ -1,0 +1,21 @@
+# Dependencias y compilación
+node_modules/
+dist/
+coverage/
+
+# Entorno local y secretos
+.env
+.env.local
+.env.*.local
+
+# Logs y temporales
+*.log
+npm-debug.log*
+.DS_Store
+
+# Documento del enunciado local
+*.pdf
+
+# Archivos de IDE
+.vscode/
+.idea/
