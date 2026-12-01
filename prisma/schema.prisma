@@ -1,0 +1,113 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TipoMovimientoDb {
+  INGRESO
+  VENTA
+}
+
+model Empresa {
+  id                     String                 @id @default(uuid()) @db.Uuid
+  codigo                 String                 @unique
+  nombre                 String
+  creadoEn               DateTime               @default(now()) @map("creado_en")
+  almacenes              Almacen[]
+  productos              Producto[]
+  inventarios            Inventario[]
+  movimientos            Movimiento[]
+  registrosIdempotencia  RegistroIdempotencia[]
+
+  @@map("empresas")
+}
+
+model Almacen {
+  id          String       @id @default(uuid()) @db.Uuid
+  empresaId   String       @map("empresa_id") @db.Uuid
+  codigo      String
+  nombre      String
+  creadoEn    DateTime     @default(now()) @map("creado_en")
+  empresa     Empresa      @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+  inventarios Inventario[]
+  movimientos Movimiento[]
+
+  @@unique([empresaId, codigo])
+  @@index([empresaId])
+  @@map("almacenes")
+}
+
+model Producto {
+  id          String       @id @default(uuid()) @db.Uuid
+  empresaId   String       @map("empresa_id") @db.Uuid
+  sku         String
+  nombre      String
+  creadoEn    DateTime     @default(now()) @map("creado_en")
+  empresa     Empresa      @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+  inventarios Inventario[]
+  movimientos Movimiento[]
+
+  @@unique([empresaId, sku])
+  @@index([empresaId])
+  @@map("productos")
+}
+
+model Inventario {
+  id               String   @id @default(uuid()) @db.Uuid
+  empresaId        String   @map("empresa_id") @db.Uuid
+  almacenId        String   @map("almacen_id") @db.Uuid
+  productoId       String   @map("producto_id") @db.Uuid
+  stockActual      Int      @default(0) @map("stock_actual")
+  stockEnTransito  Int      @default(0) @map("stock_en_transito")
+  plazoEntregaDias Int      @map("plazo_entrega_dias")
+  stockSeguridad   Int      @map("stock_seguridad")
+  loteCompra       Int      @map("lote_compra")
+  actualizadoEn    DateTime @updatedAt @map("actualizado_en")
+
+  empresa  Empresa  @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+  almacen  Almacen  @relation(fields: [almacenId], references: [id], onDelete: Cascade)
+  producto Producto @relation(fields: [productoId], references: [id], onDelete: Cascade)
+
+  @@unique([empresaId, almacenId, productoId])
+  @@index([empresaId, almacenId])
+  @@map("inventarios")
+}
+
+model Movimiento {
+  id              String           @id @default(uuid()) @db.Uuid
+  empresaId       String           @map("empresa_id") @db.Uuid
+  almacenId       String           @map("almacen_id") @db.Uuid
+  productoId      String           @map("producto_id") @db.Uuid
+  tipo            TipoMovimientoDb
+  cantidad        Int
+  stockAnterior   Int              @map("stock_anterior")
+  stockPosterior  Int              @map("stock_posterior")
+  fechaMovimiento DateTime         @default(now()) @map("fecha_movimiento")
+  creadoEn        DateTime         @default(now()) @map("creado_en")
+
+  empresa  Empresa  @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+  almacen  Almacen  @relation(fields: [almacenId], references: [id], onDelete: Cascade)
+  producto Producto @relation(fields: [productoId], references: [id], onDelete: Cascade)
+
+  @@index([empresaId, almacenId, productoId, tipo, fechaMovimiento])
+  @@map("movimientos")
+}
+
+model RegistroIdempotencia {
+  id            String   @id @default(uuid()) @db.Uuid
+  empresaId     String   @map("empresa_id") @db.Uuid
+  clave         String
+  hashPeticion  String   @map("hash_peticion")
+  codigoEstado  Int      @map("codigo_estado")
+  respuestaJson Json     @map("respuesta_json")
+  creadoEn      DateTime @default(now()) @map("creado_en")
+
+  empresa Empresa @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+
+  @@unique([empresaId, clave])
+  @@map("registros_idempotencia")
+}
