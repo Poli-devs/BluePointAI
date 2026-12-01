@@ -1,0 +1,15 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": "../..",
+  "testEnvironment": "node",
+  "testRegex": "test/integracion/.*\\.spec\\.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^@dominio/(.*)$": "<rootDir>/src/dominio/$1",
+    "^@aplicacion/(.*)$": "<rootDir>/src/aplicacion/$1",
+    "^@infraestructura/(.*)$": "<rootDir>/src/infraestructura/$1"
+  },
+  "testTimeout": 30000
+}
