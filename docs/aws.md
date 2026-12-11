@@ -8,27 +8,27 @@ flowchart LR
   ALB --> Compute["EC2 Auto Scaling / ECS Fargate (API NestJS)"]
   Compute --> Proxy["Amazon RDS Proxy (Connection Pool)"]
   Proxy --> RDS["Amazon RDS PostgreSQL (Multi-AZ)"]
-  Compute -.-> Secrets["AWS Secrets Manager (Credenciales BD)"]
-  Compute -.-> Logs["Amazon CloudWatch (Logs y Métricas)"]
+  Compute -.->|Lee credenciales| Secrets["AWS Secrets Manager (Rotación BD)"]
+  Compute -.->|Envía logs y métricas| Logs["Amazon CloudWatch"]
 ```
 
 ## 1. ¿Ejecutarías este servicio en Lambda o en EC2? ¿Por qué?
-Ejecutaría la API en **EC2 con Auto Scaling Group** (o su evolución administrada en contenedores **ECS Fargate**) detrás de un Application Load Balancer, antes que en AWS Lambda.
+Ejecutaría la API en **EC2 con Auto Scaling Group** (o **ECS Fargate**) detrás de un ALB, antes que en **AWS Lambda**:
 
-- **Estabilidad de conexiones y bloqueos:** `POST /movimientos` usa transacciones ACID y bloqueo pesimista (`SELECT ... FOR UPDATE`) sobre PostgreSQL. Un entorno persistente mantiene pools de conexiones estables y predecibles; en Lambda, ráfagas concurrentes disparan múltiples invocaciones aisladas que saturan conexiones rápidamente.
-- **Latencia predecible:** Evita *cold starts* de Node.js + NestJS + inicialización de Prisma Client en operaciones críticas de venta en tiempo real.
-- **Costo bajo tráfico sostenido:** Las distribuidoras operan en jornadas continuas; EC2/Fargate resulta más predecible en costo que pagar por invocación y tiempo de espera de bloqueos en Lambda.
+- **Transacciones con bloqueo pesimista (`SELECT ... FOR UPDATE`):** El servicio mantiene transacciones ACID activas esperando liberación de fila bajo concurrencia. En EC2/Fargate el pool de conexiones de Prisma es estable y predecible; en Lambda, los picos disparan decenas de instancias efímeras que agotan conexiones en PostgreSQL y obligan a pagar tiempo de cómputo ocioso mientras esperan locks.
+- **Latencia sin *cold starts*:** Evita penalizaciones de arranque en frío de Node.js + NestJS + inicialización del cliente Prisma en ventas en tiempo real.
+- **Economía bajo tráfico continuo:** Las distribuidoras operan en horarios comerciales sostenidos, donde instancias dimensionadas con autoescalado son más predecibles en costo que Lambda por invocación. *(Lambda sí tendría sentido para jobs nocturnos o webhooks esporádicos).*
 
 ## 2. ¿Cómo gestionarías las conexiones a PostgreSQL y los secretos?
-- **Conexiones a PostgreSQL:** Ubicaría **Amazon RDS Proxy** entre las instancias EC2 y **RDS PostgreSQL Multi-AZ**. El proxy multiplexa conexiones desde los procesos Node.js, protege al motor contra agotamiento de `max_connections` ante picos de escalado horizontal y reduce el impacto de *failovers* automáticos. Además, se acota `connection_limit` en el pool de Prisma por instancia.
-- **Gestión de secretos:** Almacenaría `DATABASE_URL` y credenciales de base de datos en **AWS Secrets Manager** con rotación automática habilitada. Las instancias EC2 accederían mediante un **IAM Instance Profile** con privilegio mínimo (`secretsmanager:GetSecretValue`), inyectando los valores en memoria al iniciar el servicio sin guardar `.env` ni secretos en el repositorio o disco.
+- **Conexiones (Amazon RDS Proxy):** Ubicaría **RDS Proxy** delante de **RDS PostgreSQL Multi-AZ** para multiplexar conexiones de los contenedores/instancias, proteger `max_connections` al escalar horizontalmente y absorber *failovers* con menor caída. Al usar `pg_advisory_xact_lock` (nivel transacción y no sesión), el proxy no sufre *pinning* innecesario de conexiones. Además, se limita `connection_limit` en Prisma por instancia.
+- **Secretos (AWS Secrets Manager):** Las credenciales y `DATABASE_URL` residirían en **Secrets Manager** con rotación automática habilitada. Las instancias acceden mediante un **IAM Role / Instance Profile** de privilegio mínimo (`secretsmanager:GetSecretValue`), cargándolos en memoria al arrancar sin almacenarlos en disco ni en Git.
 
 ## 3. ¿Cuándo separarías el cálculo de reposición en otro microservicio, y cómo se comunicarían?
-Mantenerlo en un **monolito modular** es la mejor opción inicial porque evita latencia de red, transacciones distribuidas y complejidad operativa innecesaria. Lo separaría únicamente si se cumple alguno de estos disparadores medibles:
-1. **Aislamiento de carga:** El volumen de SKUs/almacenes crece al punto de que consultas analíticas de reposición degradan la latencia de `POST /movimientos` (carga OLTP vs OLAP).
-2. **Evolución algorítmica:** El motor de reposición pasa de fórmulas deterministas a modelos estadísticos pesados o ML en otro runtime (ej. Python).
-3. **Escalado o despliegue independiente:** Equipos distintos necesitan liberar reglas de compra sin riesgo sobre el registro transaccional de ventas.
+Mantener un **monolito modular** es superior al inicio: evita latencia de red, consistencia eventual innecesaria y complejidad operativa. Lo separaría solo ante disparadores medibles:
+1. **Contención OLTP vs OLAP:** Cuando consultas masivas de reposición degraden el p95 de `POST /movimientos` o bloqueen IOPS de lectura/escritura.
+2. **Cambio de stack algorítmico:** Si el cálculo evoluciona de reglas deterministas a modelos de *forecasting* / ML en Python.
+3. **Ciclos de despliegue independientes:** Equipos separados iterando reglas de compra sin tocar el núcleo transaccional.
 
 **Comunicación al separar:**
-- **Asíncrona por eventos (preferida):** La API de inventario publica eventos (`MovimientoRegistrado`) vía **Amazon EventBridge / SNS + SQS** hacia el servicio de reposición, que mantiene su propia proyección de demanda agregada (patrón CQRS).
-- **Síncrona bajo demanda:** Para consultas interactivas en tiempo real cuando no baste una proyección eventual, comunicación interna mediante **gRPC** o REST privado sobre ALB interno.
+- **Asíncrona por eventos (preferida):** El servicio de inventario publica `MovimientoRegistrado` en **Amazon EventBridge / SNS + SQS**; el servicio de reposición actualiza su propia proyección agregada (patrón CQRS) y recalcula sin impactar ventas.
+- **Síncrona bajo demanda:** **gRPC** o REST privado sobre ALB interno únicamente si se exige cálculo inmediato en línea.
